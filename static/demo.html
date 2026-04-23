@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Face Landmarker — WebSocket demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 1rem auto; padding: 0 1rem; }
+    video, canvas { max-width: 100%; border-radius: 8px; background: #111; }
+    #status { margin: 0.5rem 0; font-family: ui-monospace, monospace; font-size: 0.9rem; }
+    button { padding: 0.4rem 0.8rem; margin-right: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Browser webcam → WebSocket (port 8001)</h1>
+  <p>Starts the camera, encodes frames as JPEG, sends to <code>ws://localhost:8001/stream</code>, and prints landmark counts.</p>
+  <p>
+    <button id="start" type="button">Start</button>
+    <button id="stop" type="button" disabled>Stop</button>
+  </p>
+  <video id="vid" autoplay playsinline muted width="640" height="480"></video>
+  <canvas id="c" width="640" height="480" style="display:none"></canvas>
+  <div id="status">Idle. REST API: <a href="http://127.0.0.1:8000/">8000</a></div>
+
+  <script>
+    const WS_URL = "ws://127.0.0.1:8001/stream";
+    const video = document.getElementById("vid");
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const status = document.getElementById("status");
+    const btnStart = document.getElementById("start");
+    const btnStop = document.getElementById("stop");
+
+    let ws = null;
+    let timer = null;
+
+    function setStatus(t) {
+      status.textContent = t;
+    }
+
+    btnStart.onclick = async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      video.srcObject = stream;
+      await video.play();
+
+      ws = new WebSocket(WS_URL);
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = () => {
+        setStatus("WebSocket connected; streaming JPEG frames…");
+        btnStart.disabled = true;
+        btnStop.disabled = false;
+        timer = setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          ctx.drawImage(video, 0, 0);
+          canvas.toBlob((blob) => {
+            if (!blob || ws.readyState !== WebSocket.OPEN) return;
+            blob.arrayBuffer().then((buf) => ws.send(buf));
+          }, "image/jpeg", 0.85);
+        }, 66);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const j = JSON.parse(ev.data);
+          const n = j.face_count != null ? j.face_count : 0;
+          const fc = j.faces && j.faces[0] ? j.faces[0].landmark_count : 0;
+          setStatus(`faces=${n} landmark_count=${fc} (JSON length ${ev.data.length} chars)`);
+        } catch (e) {
+          setStatus("Bad JSON: " + e);
+        }
+      };
+
+      ws.onerror = () => setStatus("WebSocket error");
+      ws.onclose = () => {
+        clearInterval(timer);
+        timer = null;
+        setStatus("WebSocket closed");
+        btnStart.disabled = false;
+        btnStop.disabled = true;
+      };
+    };
+
+    btnStop.onclick = () => {
+      clearInterval(timer);
+      timer = null;
+      if (ws) { ws.close(); ws = null; }
+      if (video.srcObject) {
+        video.srcObject.getTracks().forEach((t) => t.stop());
+        video.srcObject = null;
+      }
+      setStatus("Stopped");
+      btnStart.disabled = false;
+      btnStop.disabled = true;
+    };
+  </script>
+</body>
+</html>
